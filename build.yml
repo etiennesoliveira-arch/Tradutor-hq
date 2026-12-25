@@ -1,0 +1,282 @@
+name: Gerar APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Criar o projeto
+        run: |
+          mkdir -p app/src/main/java/com/hq/tradutor
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.hq.tradutor'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.hq.tradutor'
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'com.google.mlkit:text-recognition:16.0.1'
+              implementation 'com.google.mlkit:translate:17.0.3'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="Tradutor HQ" android:largeHeap="true"
+                  android:theme="@android:style/Theme.Material.Light">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/hq/tradutor/MainActivity.java <<'EOF'
+          package com.hq.tradutor;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.graphics.pdf.PdfDocument;
+          import android.graphics.pdf.PdfRenderer;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.text.*;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import com.google.android.gms.tasks.Tasks;
+          import com.google.mlkit.nl.translate.*;
+          import com.google.mlkit.vision.common.InputImage;
+          import com.google.mlkit.vision.text.*;
+          import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+          import java.io.OutputStream;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private TextView status;
+              private Button button;
+              private Uri input;
+
+              static class Balao {
+                  Rect area;
+                  String texto;
+                  List<Rect> linhas = new ArrayList<>();
+              }
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout tela = new LinearLayout(this);
+                  tela.setOrientation(LinearLayout.VERTICAL);
+                  tela.setGravity(Gravity.CENTER);
+                  tela.setPadding(48, 48, 48, 48);
+                  button = new Button(this);
+                  button.setText("Escolher PDF em inglês");
+                  status = new TextView(this);
+                  status.setTextSize(18);
+                  status.setGravity(Gravity.CENTER);
+                  tela.addView(button);
+                  tela.addView(status);
+                  setContentView(tela);
+                  button.setOnClickListener(v -> {
+                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("application/pdf");
+                      startActivityForResult(i, 1);
+                  });
+              }
+
+              @Override
+              protected void onActivityResult(int code, int result, Intent data) {
+                  if (result != RESULT_OK || data == null) return;
+                  if (code == 1) {
+                      input = data.getData();
+                      Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                      i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.setType("application/pdf");
+                      i.putExtra(Intent.EXTRA_TITLE, "traduzido.pdf");
+                      startActivityForResult(i, 2);
+                  } else {
+                      Uri output = data.getData();
+                      button.setEnabled(false);
+                      getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                      new Thread(() -> traduzir(output)).start();
+                  }
+              }
+
+              private void avisar(String s) {
+                  runOnUiThread(() -> status.setText(s));
+              }
+
+              private void traduzir(Uri output) {
+                  Translator tradutor = Translation.getClient(new TranslatorOptions.Builder()
+                          .setSourceLanguage(TranslateLanguage.ENGLISH)
+                          .setTargetLanguage(TranslateLanguage.PORTUGUESE).build());
+                  TextRecognizer leitor = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                  PdfDocument saida = new PdfDocument();
+                  try {
+                      avisar("Preparando o idioma (a 1ª vez precisa de internet)...");
+                      Tasks.await(tradutor.downloadModelIfNeeded());
+                      try (PdfRenderer pdf = new PdfRenderer(
+                              getContentResolver().openFileDescriptor(input, "r"))) {
+                          for (int n = 0; n < pdf.getPageCount(); n++) {
+                              avisar("Traduzindo página " + (n + 1) + " de " + pdf.getPageCount());
+                              PdfRenderer.Page pagina = pdf.openPage(n);
+                              int w = pagina.getWidth(), h = pagina.getHeight();
+                              float escala = 2000f / Math.max(w, h);
+                              Bitmap img = Bitmap.createBitmap((int) (w * escala),
+                                      (int) (h * escala), Bitmap.Config.ARGB_8888);
+                              img.eraseColor(Color.WHITE);
+                              pagina.render(img, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                              pagina.close();
+
+                              Text lido = Tasks.await(leitor.process(InputImage.fromBitmap(img, 0)));
+                              Canvas tela = new Canvas(img);
+                              for (Balao balao : agrupar(lido)) {
+                                  String pt = Tasks.await(tradutor.translate(frase(balao.texto)));
+                                  escrever(img, tela, balao, pt.toUpperCase(new Locale("pt", "BR")));
+                              }
+
+                              PdfDocument.Page nova = saida.startPage(
+                                      new PdfDocument.PageInfo.Builder(w, h, n + 1).create());
+                              nova.getCanvas().drawBitmap(img, null, new Rect(0, 0, w, h),
+                                      new Paint(Paint.FILTER_BITMAP_FLAG));
+                              saida.finishPage(nova);
+                              img.recycle();
+                          }
+                      }
+                      avisar("Salvando...");
+                      try (OutputStream os = getContentResolver().openOutputStream(output)) {
+                          saida.writeTo(os);
+                      }
+                      avisar("Pronto! PDF traduzido salvo.");
+                  } catch (Throwable e) {
+                      avisar("Erro: " + e.getMessage());
+                  } finally {
+                      saida.close();
+                      tradutor.close();
+                      leitor.close();
+                      runOnUiThread(() -> button.setEnabled(true));
+                  }
+              }
+
+              // Junta blocos de texto próximos, que provavelmente são do mesmo balão
+              private List<Balao> agrupar(Text lido) {
+                  List<Balao> lista = new ArrayList<>();
+                  for (Text.TextBlock bloco : lido.getTextBlocks()) {
+                      Balao novo = new Balao();
+                      novo.area = new Rect(bloco.getBoundingBox());
+                      novo.texto = bloco.getText();
+                      for (Text.Line l : bloco.getLines()) novo.linhas.add(l.getBoundingBox());
+                      Balao perto = null;
+                      for (Balao a : lista) {
+                          int folga = novo.linhas.get(0).height() / 2;
+                          Rect r = new Rect(a.area);
+                          r.inset(0, -folga);
+                          if (Rect.intersects(r, novo.area)) { perto = a; break; }
+                      }
+                      if (perto == null) lista.add(novo);
+                      else {
+                          perto.area.union(novo.area);
+                          perto.texto += "\n" + novo.texto;
+                          perto.linhas.addAll(novo.linhas);
+                      }
+                  }
+                  lista.removeIf(x -> !x.texto.matches("(?s).*[A-Za-z]{2,}.*"));
+                  return lista;
+              }
+
+              // Quadrinhos usam MAIÚSCULAS; o tradutor funciona melhor com texto normal
+              private String frase(String s) {
+                  s = s.replaceAll("-\\n", "").replace('\n', ' ').toLowerCase(Locale.US);
+                  StringBuilder r = new StringBuilder();
+                  boolean inicio = true;
+                  for (char c : s.toCharArray()) {
+                      if (inicio && Character.isLetter(c)) { c = Character.toUpperCase(c); inicio = false; }
+                      if (c == '.' || c == '!' || c == '?') inicio = true;
+                      r.append(c);
+                  }
+                  return r.toString().replaceAll("\\bi\\b", "I");
+              }
+
+              private void escrever(Bitmap img, Canvas tela, Balao balao, String texto) {
+                  Rect a = balao.area;
+                  int x = Math.max(0, a.left - 6), y = Math.max(0, a.top - 6);
+                  int fundo = img.getPixel(x, y);
+                  Paint p = new Paint();
+                  p.setColor(fundo);
+                  for (Rect l : balao.linhas) {
+                      tela.drawRect(l.left - 5, l.top - 5, l.right + 5, l.bottom + 5, p);
+                  }
+                  TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                  tp.setColor(Color.luminance(fundo) > 0.4f ? Color.BLACK : Color.WHITE);
+                  tp.setTypeface(Typeface.create("casual", Typeface.BOLD));
+                  int largura = (int) (a.width() * 1.1f) + 4;
+                  float tamanho = balao.linhas.get(0).height();
+                  StaticLayout bloco;
+                  while (true) {
+                      tp.setTextSize(tamanho);
+                      bloco = StaticLayout.Builder.obtain(texto, 0, texto.length(), tp, largura)
+                              .setAlignment(Layout.Alignment.ALIGN_CENTER).build();
+                      boolean cabe = bloco.getHeight() <= a.height() * 1.15f;
+                      for (String palavra : texto.split("\\s+")) {
+                          if (tp.measureText(palavra) > largura) cabe = false;
+                      }
+                      if (cabe || tamanho <= 9) break;
+                      tamanho -= 1;
+                  }
+                  tela.save();
+                  tela.translate(a.centerX() - largura / 2f, a.centerY() - bloco.getHeight() / 2f);
+                  bloco.draw(tela);
+                  tela.restore();
+              }
+          }
+          EOF
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk TradutorHQ.apk
+          gh release create "v$GITHUB_RUN_NUMBER" TradutorHQ.apk --repo "$GITHUB_REPOSITORY" --title "Tradutor HQ v$GITHUB_RUN_NUMBER" --notes "APK gerado automaticamente"
