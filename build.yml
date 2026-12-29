@@ -1,282 +1,338 @@
+Build · YML
 name: Gerar APK
-on:
-  workflow_dispatch:
-  push:
-    paths: ['.github/workflows/build.yml']
-permissions:
-  contents: write
+on: [push, workflow_dispatch]
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+        with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Criar o projeto
+        with: { gradle-version: '8.7' }
+      - name: Criar projeto
         run: |
-          mkdir -p app/src/main/java/com/hq/tradutor
-
+          mkdir -p app/src/main/java/com/manga/tradutor
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
-
-          cat > gradle.properties <<'EOF'
-          android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx3g
-          EOF
-
+          echo 'android.useAndroidX=true' > gradle.properties
+          echo 'org.gradle.jvmargs=-Xmx3g' >> gradle.properties
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.5.2' }
           android {
-              namespace 'com.hq.tradutor'
+              namespace 'com.manga.tradutor'
               compileSdk 34
-              defaultConfig {
-                  applicationId 'com.hq.tradutor'
-                  minSdk 23
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
+              defaultConfig { applicationId 'com.manga.tradutor'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
           }
           dependencies {
               implementation 'com.google.mlkit:text-recognition:16.0.1'
+              implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+              implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+              implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
               implementation 'com.google.mlkit:translate:17.0.3'
           }
           EOF
-
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.INTERNET"/>
-              <application android:label="Tradutor HQ" android:largeHeap="true"
-                  android:theme="@android:style/Theme.Material.Light">
-                  <activity android:name=".MainActivity" android:exported="true"
-                      android:configChanges="orientation|screenSize|keyboardHidden">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Manga Tradutor" android:largeHeap="true"
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
           </manifest>
           EOF
-
-          cat > app/src/main/java/com/hq/tradutor/MainActivity.java <<'EOF'
-          package com.hq.tradutor;
-
+          cat > app/src/main/java/com/manga/tradutor/MainActivity.java <<'EOF'
+          package com.manga.tradutor;
+ 
           import android.app.Activity;
-          import android.content.Intent;
+          import android.content.*;
           import android.graphics.*;
-          import android.graphics.pdf.PdfDocument;
           import android.graphics.pdf.PdfRenderer;
           import android.net.Uri;
-          import android.os.Bundle;
+          import android.os.*;
+          import android.provider.MediaStore;
           import android.text.*;
-          import android.view.Gravity;
-          import android.view.WindowManager;
           import android.widget.*;
           import com.google.android.gms.tasks.Tasks;
           import com.google.mlkit.nl.translate.*;
           import com.google.mlkit.vision.common.InputImage;
           import com.google.mlkit.vision.text.*;
+          import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+          import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions;
+          import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
           import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
-          import java.io.OutputStream;
+          import java.io.*;
           import java.util.*;
-
+ 
           public class MainActivity extends Activity {
-              private TextView status;
-              private Button button;
-              private Uri input;
-
-              static class Balao {
-                  Rect area;
-                  String texto;
-                  List<Rect> linhas = new ArrayList<>();
-              }
-
-              @Override
-              protected void onCreate(Bundle b) {
+              Spinner lang; TextView status; ImageView view; Button pick; TextRecognizer ocr; Translator tr;
+              final String[] codes = {TranslateLanguage.JAPANESE, TranslateLanguage.ENGLISH,
+                  TranslateLanguage.KOREAN, TranslateLanguage.CHINESE};
+ 
+              public void onCreate(Bundle b) {
                   super.onCreate(b);
-                  LinearLayout tela = new LinearLayout(this);
-                  tela.setOrientation(LinearLayout.VERTICAL);
-                  tela.setGravity(Gravity.CENTER);
-                  tela.setPadding(48, 48, 48, 48);
-                  button = new Button(this);
-                  button.setText("Escolher PDF em inglês");
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(24, 48, 24, 24);
+                  lang = new Spinner(this);
+                  lang.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                      new String[]{"Japonês", "Inglês", "Coreano", "Chinês"}));
+                  pick = new Button(this); pick.setText("Escolher PDF e traduzir");
                   status = new TextView(this);
-                  status.setTextSize(18);
-                  status.setGravity(Gravity.CENTER);
-                  tela.addView(button);
-                  tela.addView(status);
-                  setContentView(tela);
-                  button.setOnClickListener(v -> {
-                      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.setType("application/pdf");
-                      startActivityForResult(i, 1);
-                  });
+                  view = new ImageView(this); view.setAdjustViewBounds(true);
+                  ScrollView scroll = new ScrollView(this); scroll.addView(view);
+                  root.addView(lang); root.addView(pick);
+                  root.addView(status); root.addView(scroll);
+                  setContentView(root);
+                  pick.setOnClickListener(v -> startActivityForResult(
+                      new Intent(Intent.ACTION_GET_CONTENT).setType("application/pdf"), 1));
               }
-
-              @Override
-              protected void onActivityResult(int code, int result, Intent data) {
-                  if (result != RESULT_OK || data == null) return;
-                  if (code == 1) {
-                      input = data.getData();
-                      Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                      i.addCategory(Intent.CATEGORY_OPENABLE);
-                      i.setType("application/pdf");
-                      i.putExtra(Intent.EXTRA_TITLE, "traduzido.pdf");
-                      startActivityForResult(i, 2);
-                  } else {
-                      Uri output = data.getData();
-                      button.setEnabled(false);
-                      getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                      new Thread(() -> traduzir(output)).start();
-                  }
+ 
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (res != RESULT_OK || data == null) return;
+                  Uri uri = data.getData();
+                  int i = lang.getSelectedItemPosition();
+                  pick.setEnabled(false); lang.setEnabled(false);
+                  getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  new Thread(() -> {
+                      try { translatePdf(uri, i); }
+                      catch (Exception e) { say("Erro: " + e.getMessage()); }
+                      runOnUiThread(() -> { pick.setEnabled(true); lang.setEnabled(true); });
+                  }).start();
               }
-
-              private void avisar(String s) {
-                  runOnUiThread(() -> status.setText(s));
-              }
-
-              private void traduzir(Uri output) {
-                  Translator tradutor = Translation.getClient(new TranslatorOptions.Builder()
-                          .setSourceLanguage(TranslateLanguage.ENGLISH)
-                          .setTargetLanguage(TranslateLanguage.PORTUGUESE).build());
-                  TextRecognizer leitor = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-                  PdfDocument saida = new PdfDocument();
-                  try {
-                      avisar("Preparando o idioma (a 1ª vez precisa de internet)...");
-                      Tasks.await(tradutor.downloadModelIfNeeded());
-                      try (PdfRenderer pdf = new PdfRenderer(
-                              getContentResolver().openFileDescriptor(input, "r"))) {
-                          for (int n = 0; n < pdf.getPageCount(); n++) {
-                              avisar("Traduzindo página " + (n + 1) + " de " + pdf.getPageCount());
-                              PdfRenderer.Page pagina = pdf.openPage(n);
-                              int w = pagina.getWidth(), h = pagina.getHeight();
-                              float escala = 2000f / Math.max(w, h);
-                              Bitmap img = Bitmap.createBitmap((int) (w * escala),
-                                      (int) (h * escala), Bitmap.Config.ARGB_8888);
-                              img.eraseColor(Color.WHITE);
-                              pagina.render(img, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
-                              pagina.close();
-
-                              Text lido = Tasks.await(leitor.process(InputImage.fromBitmap(img, 0)));
-                              Canvas tela = new Canvas(img);
-                              for (Balao balao : agrupar(lido)) {
-                                  String pt = Tasks.await(tradutor.translate(frase(balao.texto)));
-                                  escrever(img, tela, balao, pt.toUpperCase(new Locale("pt", "BR")));
-                              }
-
-                              PdfDocument.Page nova = saida.startPage(
-                                      new PdfDocument.PageInfo.Builder(w, h, n + 1).create());
-                              nova.getCanvas().drawBitmap(img, null, new Rect(0, 0, w, h),
-                                      new Paint(Paint.FILTER_BITMAP_FLAG));
-                              saida.finishPage(nova);
-                              img.recycle();
+ 
+              void say(String s) { runOnUiThread(() -> status.setText(s)); }
+ 
+              void show(Bitmap bm) { runOnUiThread(() -> view.setImageBitmap(bm)); }
+ 
+              void translatePdf(Uri uri, int i) throws Exception {
+                  ocr = TextRecognition.getClient(
+                      i == 0 ? new JapaneseTextRecognizerOptions.Builder().build()
+                      : i == 1 ? TextRecognizerOptions.DEFAULT_OPTIONS
+                      : i == 2 ? new KoreanTextRecognizerOptions.Builder().build()
+                      : new ChineseTextRecognizerOptions.Builder().build());
+                  tr = Translation.getClient(new TranslatorOptions.Builder()
+                      .setSourceLanguage(codes[i]).setTargetLanguage(TranslateLanguage.PORTUGUESE).build());
+                  say("Preparando o tradutor (a primeira vez precisa de internet)...");
+                  Tasks.await(tr.downloadModelIfNeeded());
+ 
+                  ContentValues v = new ContentValues();
+                  String name = "manga_pt_" + System.currentTimeMillis() + ".pdf";
+                  v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                  v.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                  v.put(MediaStore.Downloads.IS_PENDING, 1);
+                  Uri dest = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                  boolean done = false;
+                  int failed = 0;
+                  try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
+                       PdfRenderer in = new PdfRenderer(fd);
+                       OutputStream os = getContentResolver().openOutputStream(dest)) {
+                      PdfOut out = new PdfOut(os);
+                      int total = in.getPageCount();
+                      for (int n = 0; n < total; n++) {
+                          say("Página " + (n + 1) + " de " + total + " (mantenha o app aberto)");
+                          Bitmap src;
+                          int pw, ph;
+                          try (PdfRenderer.Page page = in.openPage(n)) {
+                              pw = page.getWidth(); ph = page.getHeight();
+                              float k = 2000f / Math.max(pw, ph);
+                              src = Bitmap.createBitmap((int) (pw * k), (int) (ph * k), Bitmap.Config.ARGB_8888);
+                              src.eraseColor(Color.WHITE);
+                              page.render(src, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
                           }
+                          Bitmap page = src;
+                          try { page = process(src, i); }
+                          catch (Exception e) { failed++; }
+                          out.add(page, pw, ph);
+                          show(page);
                       }
-                      avisar("Salvando...");
-                      try (OutputStream os = getContentResolver().openOutputStream(output)) {
-                          saida.writeTo(os);
-                      }
-                      avisar("Pronto! PDF traduzido salvo.");
-                  } catch (Throwable e) {
-                      avisar("Erro: " + e.getMessage());
+                      out.finish();
+                      done = true;
                   } finally {
-                      saida.close();
-                      tradutor.close();
-                      leitor.close();
-                      runOnUiThread(() -> button.setEnabled(true));
+                      if (done) {
+                          v.clear(); v.put(MediaStore.Downloads.IS_PENDING, 0);
+                          getContentResolver().update(dest, v, null, null);
+                      } else getContentResolver().delete(dest, null, null);
+                      ocr.close(); tr.close();
                   }
+                  say("Pronto! Salvo em Downloads/" + name
+                      + (failed > 0 ? " (" + failed + " páginas falharam e ficaram originais)" : ""));
               }
-
-              // Junta blocos de texto próximos, que provavelmente são do mesmo balão
-              private List<Balao> agrupar(Text lido) {
-                  List<Balao> lista = new ArrayList<>();
-                  for (Text.TextBlock bloco : lido.getTextBlocks()) {
-                      Balao novo = new Balao();
-                      novo.area = new Rect(bloco.getBoundingBox());
-                      novo.texto = bloco.getText();
-                      for (Text.Line l : bloco.getLines()) novo.linhas.add(l.getBoundingBox());
-                      Balao perto = null;
-                      for (Balao a : lista) {
-                          int folga = novo.linhas.get(0).height() / 2;
-                          Rect r = new Rect(a.area);
-                          r.inset(0, -folga);
-                          if (Rect.intersects(r, novo.area)) { perto = a; break; }
+ 
+              Bitmap process(Bitmap src, int i) throws Exception {
+                  Bitmap bm = src.copy(Bitmap.Config.ARGB_8888, true);
+                  Text text = Tasks.await(ocr.process(InputImage.fromBitmap(src, 0)));
+                  List<List<Text.Line>> groups = new ArrayList<>();
+                  for (Text.TextBlock block : text.getTextBlocks())
+                      for (Text.Line line : block.getLines()) {
+                          if (line.getBoundingBox() == null) continue;
+                          List<Text.Line> g = new ArrayList<>();
+                          g.add(line);
+                          for (Iterator<List<Text.Line>> it = groups.iterator(); it.hasNext();) {
+                              List<Text.Line> other = it.next();
+                              for (Text.Line o : other)
+                                  if (near(line.getBoundingBox(), o.getBoundingBox())) {
+                                      g.addAll(other); it.remove(); break;
+                                  }
+                          }
+                          groups.add(g);
                       }
-                      if (perto == null) lista.add(novo);
-                      else {
-                          perto.area.union(novo.area);
-                          perto.texto += "\n" + novo.texto;
-                          perto.linhas.addAll(novo.linhas);
+                  if (groups.isEmpty()) return src;
+ 
+ 
+                  Canvas canvas = new Canvas(bm);
+                  List<Rect> areas = new ArrayList<>();
+                  List<String> texts = new ArrayList<>();
+                  List<Integer> colors = new ArrayList<>();
+                  
+                  for (List<Text.Line> g : groups) {
+                      int tall = 0;
+                      for (Text.Line l : g)
+                          if (l.getBoundingBox().height() > l.getBoundingBox().width()) tall++;
+                      boolean vertical = i != 1 && tall * 2 > g.size();
+                      g.sort((a, z) -> vertical
+                          ? z.getBoundingBox().centerX() - a.getBoundingBox().centerX()
+                          : a.getBoundingBox().centerY() - z.getBoundingBox().centerY());
+                      int thick = 0;
+                      for (Text.Line l : g) thick = Math.max(thick, side(l.getBoundingBox()));
+                      StringBuilder s = new StringBuilder();
+                      Rect area = null;
+                      int bg = Color.WHITE;
+                      for (Text.Line l : g) {
+                          Rect r = new Rect(l.getBoundingBox());
+                          if (area == null) area = new Rect(r); else area.union(r);
+                          int pad = Math.max(4, side(r) / 6);
+                          r.inset(-pad, -pad);
+                          bg = background(src, r);
+                          Paint fill = new Paint();
+                          fill.setColor(bg);
+                          canvas.drawRect(r, fill);
+                          // ignora furigana (letras pequenas ao lado dos kanji)
+                          if (i == 0 && side(l.getBoundingBox()) < thick * 0.55f) continue;
+                          s.append(l.getText());
+                          if (i == 1 || i == 2) s.append(' ');
                       }
+                      String original = s.toString().trim();
+                      if (i == 1) original = original.replace("- ", "").toLowerCase(Locale.ROOT);
+                      areas.add(area);
+                      texts.add(Tasks.await(tr.translate(original)));
+                      colors.add(bg);
                   }
-                  lista.removeIf(x -> !x.texto.matches("(?s).*[A-Za-z]{2,}.*"));
-                  return lista;
+                  // escreve só depois de apagar tudo
+                  for (int k = 0; k < areas.size(); k++)
+                      write(canvas, texts.get(k), areas.get(k), colors.get(k));
+                  return bm;
               }
-
-              // Quadrinhos usam MAIÚSCULAS; o tradutor funciona melhor com texto normal
-              private String frase(String s) {
-                  s = s.replaceAll("-\\n", "").replace('\n', ' ').toLowerCase(Locale.US);
-                  StringBuilder r = new StringBuilder();
-                  boolean inicio = true;
-                  for (char c : s.toCharArray()) {
-                      if (inicio && Character.isLetter(c)) { c = Character.toUpperCase(c); inicio = false; }
-                      if (c == '.' || c == '!' || c == '?') inicio = true;
-                      r.append(c);
-                  }
-                  return r.toString().replaceAll("\\bi\\b", "I");
+              static int side(Rect r) { return Math.min(r.width(), r.height()); }
+ 
+              static boolean near(Rect a, Rect b) {
+                  int gap = (int) (Math.min(side(a), side(b)) * 0.9f);
+                  Rect x = new Rect(a);
+                  x.inset(-gap, -gap);
+                  return Rect.intersects(x, b);
               }
-
-              private void escrever(Bitmap img, Canvas tela, Balao balao, String texto) {
-                  Rect a = balao.area;
-                  int x = Math.max(0, a.left - 6), y = Math.max(0, a.top - 6);
-                  int fundo = img.getPixel(x, y);
-                  Paint p = new Paint();
-                  p.setColor(fundo);
-                  for (Rect l : balao.linhas) {
-                      tela.drawRect(l.left - 5, l.top - 5, l.right + 5, l.bottom + 5, p);
+ 
+              // cor do fundo = mediana (por brilho) das bordas da caixa
+              static int background(Bitmap b, Rect r) {
+                  List<Integer> p = new ArrayList<>();
+                  for (int k = 0; k <= 20; k++) {
+                      int x = clamp(r.left + r.width() * k / 20, b.getWidth());
+                      int y = clamp(r.top + r.height() * k / 20, b.getHeight());
+                      p.add(b.getPixel(x, clamp(r.top, b.getHeight())));
+                      p.add(b.getPixel(x, clamp(r.bottom, b.getHeight())));
+                      p.add(b.getPixel(clamp(r.left, b.getWidth()), y));
+                      p.add(b.getPixel(clamp(r.right, b.getWidth()), y));
                   }
-                  TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-                  tp.setColor(Color.luminance(fundo) > 0.4f ? Color.BLACK : Color.WHITE);
-                  tp.setTypeface(Typeface.create("casual", Typeface.BOLD));
-                  int largura = (int) (a.width() * 1.1f) + 4;
-                  float tamanho = balao.linhas.get(0).height();
-                  StaticLayout bloco;
-                  while (true) {
-                      tp.setTextSize(tamanho);
-                      bloco = StaticLayout.Builder.obtain(texto, 0, texto.length(), tp, largura)
-                              .setAlignment(Layout.Alignment.ALIGN_CENTER).build();
-                      boolean cabe = bloco.getHeight() <= a.height() * 1.15f;
-                      for (String palavra : texto.split("\\s+")) {
-                          if (tp.measureText(palavra) > largura) cabe = false;
-                      }
-                      if (cabe || tamanho <= 9) break;
-                      tamanho -= 1;
+                  p.sort(Comparator.comparing(c -> Color.luminance(c)));
+                  return p.get(p.size() / 2);
+              }
+ 
+              static int clamp(int v, int size) { return Math.max(0, Math.min(v, size - 1)); }
+ 
+              static void write(Canvas c, String s, Rect a, int bg) {
+                  // texto vertical vira horizontal, então alarga a área
+                  int w = Math.max(a.width(), (int) Math.min(a.height() * 0.8f, a.width() * 1.8f));
+                  int h = Math.max(a.height(), 40);
+                  TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+                  p.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+                  StaticLayout t = null;
+                  for (float size = 48; size >= 14; size -= 2) {
+                      p.setTextSize(size);
+                      t = StaticLayout.Builder.obtain(s, 0, s.length(), p, w)
+                          .setAlignment(Layout.Alignment.ALIGN_CENTER).build();
+                      boolean fits = t.getHeight() <= h;
+                      for (String word : s.split("\\s+")) fits &= p.measureText(word) <= w;
+                      if (fits) break;
                   }
-                  tela.save();
-                  tela.translate(a.centerX() - largura / 2f, a.centerY() - bloco.getHeight() / 2f);
-                  bloco.draw(tela);
-                  tela.restore();
+                  c.save();
+                  c.translate(a.exactCenterX() - w / 2f, a.exactCenterY() - t.getHeight() / 2f);
+                  boolean light = Color.luminance(bg) > 0.4f;
+                  p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(6); p.setColor(bg);
+                  t.draw(c);
+                  p.setStyle(Paint.Style.FILL); p.setColor(light ? Color.BLACK : Color.WHITE);
+                  t.draw(c);
+                  c.restore();
+              }
+ 
+              // grava o PDF página por página, sem acumular tudo na memória
+              static class PdfOut {
+                  final OutputStream os;
+                  long pos = 0;
+                  final TreeMap<Integer, Long> offsets = new TreeMap<>();
+                  final StringBuilder kids = new StringBuilder();
+                  int count = 0;
+ 
+                  PdfOut(OutputStream o) throws IOException { os = o; text("%PDF-1.4\n"); }
+ 
+                  void bytes(byte[] b) throws IOException { os.write(b); pos += b.length; }
+ 
+                  void text(String s) throws IOException { bytes(s.getBytes("US-ASCII")); }
+ 
+                  void obj(int id, String body) throws IOException {
+                      offsets.put(id, pos);
+                      text(id + " 0 obj\n" + body + "\nendobj\n");
+                  }
+ 
+                  void add(Bitmap b, int w, int h) throws IOException {
+                      ByteArrayOutputStream jpg = new ByteArrayOutputStream();
+                      b.compress(Bitmap.CompressFormat.JPEG, 85, jpg);
+                      int id = 3 + 3 * count++;
+                      kids.append(id).append(" 0 R ");
+                      obj(id, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 " + w + " " + h + "]/Contents "
+                          + (id + 1) + " 0 R/Resources<</XObject<</I " + (id + 2) + " 0 R>>>>>>");
+                      String draw = "q " + w + " 0 0 " + h + " 0 0 cm /I Do Q";
+                      obj(id + 1, "<</Length " + draw.length() + ">>\nstream\n" + draw + "\nendstream");
+                      offsets.put(id + 2, pos);
+                      text((id + 2) + " 0 obj\n<</Type/XObject/Subtype/Image/Width " + b.getWidth()
+                          + "/Height " + b.getHeight() + "/ColorSpace/DeviceRGB/BitsPerComponent 8"
+                          + "/Filter/DCTDecode/Length " + jpg.size() + ">>\nstream\n");
+                      bytes(jpg.toByteArray());
+                      text("\nendstream\nendobj\n");
+                  }
+ 
+                  void finish() throws IOException {
+                      obj(1, "<</Type/Catalog/Pages 2 0 R>>");
+                      obj(2, "<</Type/Pages/Count " + count + "/Kids[" + kids + "]>>");
+                      long xref = pos;
+                      text("xref\n0 " + (offsets.size() + 1) + "\n0000000000 65535 f \n");
+                      for (long o : offsets.values()) text(String.format(Locale.US, "%010d 00000 n \n", o));
+                      text("trailer\n<</Size " + (offsets.size() + 1) + "/Root 1 0 R>>\nstartxref\n" + xref + "\n%%EOF");
+                  }
               }
           }
           EOF
-      - name: Compilar
-        run: gradle assembleDebug --no-daemon
-      - name: Publicar o APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk TradutorHQ.apk
-          gh release create "v$GITHUB_RUN_NUMBER" TradutorHQ.apk --repo "$GITHUB_REPOSITORY" --title "Tradutor HQ v$GITHUB_RUN_NUMBER" --notes "APK gerado automaticamente"
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MangaTradutor-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+ 
